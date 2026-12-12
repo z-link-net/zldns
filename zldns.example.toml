@@ -1,0 +1,56 @@
+# Use "posix", "zlstack", "both", "https", "tls", or "quic".
+backend = "both"
+# Use "a", "aaaa", or "both".
+record_type = "both"
+timeout_ms = 5000
+diagnostics = true
+
+[posix]
+# Replace these documentation addresses with actual DNS upstreams.
+servers = ["192.0.2.53:53", "[2001:db8::53]:53"]
+timeout_ms = 1000
+attempts = 2
+
+[zlstack]
+ipc_path = "/var/run/zlstack.sock"
+
+[encrypted]
+# Used by backend "https" or "tls".
+address = "192.0.2.53"
+server_name = "resolver.example"
+path = "/dns-query"
+# port = 443
+# ca_file = "/etc/zldns/ca.pem"
+# DoT/DoH/DoQ certificate policy. Raise min_rsa_bits to 3072 for a 128-bit target.
+# min_rsa_bits = 2048
+# allow_rsa = true
+# allow_ecdsa = true
+# allow_ed25519 = true
+# Experimental: allow ML-DSA-65 DoQ/DoT/DoH certificates (self-signed or self-signed CA chain; draft-ietf-tls-mldsa 0x0905, pure-Zig client only).
+# allow_mldsa = false
+# Require a valid OCSP staple for ML-DSA leaf certificates (implies allow_mldsa + ca_file).
+# require_ocsp = false
+# Optional CRL (PEM or DER) for ML-DSA leaf revocation checking.
+# crl_file = "/etc/zldns/crl.pem"
+
+[cache]
+# Enable with a dedicated private directory.
+# directory = "/var/lib/zldns/cache"
+capacity = 256
+max_ttl = 3600
+
+# Used only by "serve --config". Omit a port to disable its listener.
+[server]
+addresses = ["127.0.0.1", "::1"]
+https_port = 8443
+tls_port = 8853
+quic_port = 8853
+https_path = "/dns-query"
+cert_file = "/etc/zldns/cert.pem"
+key_file = "/etc/zldns/key.pem"
+# Optional OCSP BasicResponse DER served as a TLS/QUIC staple.
+# ocsp_file = "/etc/zldns/ocsp.der"
+upstream_address = "192.0.2.53"
+upstream_port = 53
+timeout_ms = 5000
+max_inflight = 128

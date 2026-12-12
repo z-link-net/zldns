@@ -1,0 +1,11 @@
+.{
+    .name = .zldns,
+    .version = "0.1.0",
+    .fingerprint = 0x791c429bcab06a64,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{
+        .zlcore = .{ .path = "../zlcore" },
+        .toml = .{ .path = "vendor/toml" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "vendor", "README.md", "LICENSE", "tests", "zldns.example.toml" },
+}
