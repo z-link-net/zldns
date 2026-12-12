@@ -5,7 +5,7 @@
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .zlcore = .{ .path = "../zlcore" },
-        .toml = .{ .path = "vendor/toml" },
+        .toml = .{ .path = "../zlstack/vendor/toml" },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "src", "vendor", "README.md", "LICENSE", "tests", "zldns.example.toml" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "LICENSE", "tests", "zldns.example.toml" },
 }
