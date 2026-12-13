@@ -2,7 +2,7 @@
 
 DNS 查询应用，纯 Zig 实现，不依赖内嵌 Python。两个后端共用 zlcore 的 DNS 状态机。POSIX 后端通过 Linux 内核的 UDP／TCP socket 收发，zlstack 后端通过 zlstackd 的 UDS／SHM 和用户态网络收发。加密客户端与服务端均为纯 Zig 实现：DoT/DoH 使用自研 TLS 1.3 over TCP 客户端，DoQ 使用 zlquic 原生 QUIC 引擎。
 
-在同一父目录检出 `zldns`、`zlcore`、`zlquic`、`zlstack-abi` 和 `zlstack`。构建复用同级 `zlstack/vendor/toml` 的 TOML 解析器（含 Zig 0.16 兼容补丁，两仓共享单一副本，不再在 `zldns/` 下重复检出）。使用 Zig 0.16.0，在 `zldns/` 执行 `zig build`、`zig build test` 和 `zig build e2e`。`zig build test` 还会运行工作区风格门禁；`zig build e2e` 运行无需特权的加密客户端与服务端回环测试，需要 `openssl` 生成测试证书，DoQ 测试还需要 `aioquic`。安装产物位于 `zig-out/bin/zldns`。
+在同一父目录检出 `zldns`、`zlcore`、`zlquic`、`zlstack-abi` 和 `zlstack`。构建复用远程 `zig-toml`（`zig-0.16` 分支，commit `8685923`，`build.zig.zon` 锁定 tarball 哈希），不在仓内 vendoring。使用 Zig 0.16.0，在 `zldns/` 执行 `zig build`、`zig build test` 和 `zig build e2e`。`zig build test` 还会运行工作区风格门禁；`zig build e2e` 运行无需特权的加密客户端与服务端回环测试，需要 `openssl` 生成测试证书，DoQ 测试还需要 `aioquic`。安装产物位于 `zig-out/bin/zldns`。
 
 复制 [zldns.example.toml](zldns.example.toml) 为 `zldns.toml`，填写内核态上游和 daemon UDS。可设置以下字段。
 
