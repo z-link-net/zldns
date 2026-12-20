@@ -23,6 +23,22 @@ const slot_size = 2048;
 const max_dns = 65535;
 const worker_count = 4;
 const doq_protocol_error: u64 = 2;
+const max_conn_buffered = 4 * max_dns;
+const max_pending_jobs = 1024;
+const max_queued_job_bytes = 8 * 1024 * 1024;
+const max_pending_completions = 1024;
+const max_queued_completion_bytes = 8 * 1024 * 1024;
+
+fn streamBudgetAllows(state: *const ConnState, list: *const std.ArrayListUnmanaged(u8), len: usize) bool {
+    if (len > max_dns or list.items.len > max_dns - len) return false;
+    if (state.buffered_bytes > max_conn_buffered -| len) return false;
+    return len <= max_conn_buffered - state.buffered_bytes;
+}
+
+fn queueAllows(count: usize, used_bytes: usize, len: usize, max_count: usize, max_bytes: usize) bool {
+    if (count >= max_count or used_bytes > max_bytes) return false;
+    return len <= max_bytes - used_bytes;
+}
 
 pub const Instance = struct {
     fd: i32,
@@ -37,6 +53,7 @@ pub const Instance = struct {
 const ConnState = struct {
     alive: std.atomic.Value(bool) = .init(true),
     streams: std.AutoHashMapUnmanaged(i64, std.ArrayListUnmanaged(u8)) = .{},
+    buffered_bytes: usize = 0,
 };
 
 const Job = struct {
@@ -60,7 +77,9 @@ const SinkCtx = struct {
     lock: std.atomic.Mutex = .unlocked,
     stop: bool = false,
     jobs: std.ArrayListUnmanaged(Job) = .{ .items = &.{}, .capacity = 0 },
+    queued_job_bytes: usize = 0,
     completions: std.ArrayListUnmanaged(Completion) = .{ .items = &.{}, .capacity = 0 },
+    queued_completion_bytes: usize = 0,
     states: std.AutoHashMapUnmanaged(*NativeConnection, *ConnState) = .{},
     state_list: std.ArrayListUnmanaged(*ConnState) = .{ .items = &.{}, .capacity = 0 },
     workers: [worker_count]std.Thread = undefined,
@@ -210,6 +229,7 @@ fn workerMain(ctx: *SinkCtx) void {
             return;
         }
         const job: ?Job = if (ctx.jobs.items.len > 0) ctx.jobs.swapRemove(0) else null;
+        if (job) |popped| ctx.queued_job_bytes -|= popped.request.len;
         ctx.lock.unlock();
         if (job == null) {
             sleepShort();
@@ -225,12 +245,22 @@ fn workerMain(ctx: *SinkCtx) void {
                 ctx.allocator.free(body);
                 return;
             }
+            if (!queueAllows(ctx.completions.items.len, ctx.queued_completion_bytes, body.len, max_pending_completions, max_queued_completion_bytes)) {
+                ctx.lock.unlock();
+                ctx.allocator.free(body);
+                continue;
+            }
             ctx.completions.append(ctx.allocator, .{
                 .conn = current.conn,
                 .state = current.state,
                 .stream_id = current.stream_id,
                 .response = body,
-            }) catch ctx.allocator.free(body);
+            }) catch {
+                ctx.lock.unlock();
+                ctx.allocator.free(body);
+                continue;
+            };
+            ctx.queued_completion_bytes += body.len;
             ctx.lock.unlock();
         }
     }
@@ -255,6 +285,7 @@ fn drainCompletions(ctx: *SinkCtx, engine: zlcore.quic.facade.QuicEngineV2) void
     spin.lock(&ctx.lock);
     var completed = ctx.completions;
     ctx.completions = .{ .items = &.{}, .capacity = 0 };
+    ctx.queued_completion_bytes = 0;
     ctx.lock.unlock();
     for (completed.items) |done| {
         defer ctx.allocator.free(done.response);
@@ -282,12 +313,13 @@ fn onBidiData(ctx_ptr: ?*anyopaque, conn: *NativeConnection, stream_id: i64, dat
     const entry = try state.streams.getOrPut(ctx.allocator, stream_id);
     if (!entry.found_existing) entry.value_ptr.* = .{ .items = &.{}, .capacity = 0 };
     const list = entry.value_ptr;
-    if (list.items.len + data.len > max_dns) {
+    if (!streamBudgetAllows(state, list, data.len)) {
         discardStream(ctx, state, stream_id);
         conn.close(doq_protocol_error, "doq frame too large");
         return;
     }
     try list.appendSlice(ctx.allocator, data);
+    state.buffered_bytes += data.len;
     if (!fin) return;
 
     if (list.items.len < 2) {
@@ -306,6 +338,12 @@ fn onBidiData(ctx_ptr: ?*anyopaque, conn: *NativeConnection, stream_id: i64, dat
         conn.close(doq_protocol_error, "doq id must be zero");
         return;
     }
+    const request_len = list.items.len - 2;
+    if (!queueAllows(ctx.jobs.items.len, ctx.queued_job_bytes, request_len, max_pending_jobs, max_queued_job_bytes)) {
+        discardStream(ctx, state, stream_id);
+        conn.close(doq_protocol_error, "doq queue full");
+        return;
+    }
     const request = ctx.allocator.dupe(u8, list.items[2..]) catch {
         discardStream(ctx, state, stream_id);
         conn.close(doq_protocol_error, "doq allocation failed");
@@ -320,7 +358,9 @@ fn onBidiData(ctx_ptr: ?*anyopaque, conn: *NativeConnection, stream_id: i64, dat
     }) catch {
         ctx.allocator.free(request);
         conn.close(doq_protocol_error, "doq queue full");
+        return;
     };
+    ctx.queued_job_bytes += request_len;
 }
 
 fn onReset(ctx_ptr: ?*anyopaque, conn: *NativeConnection, stream_id: i64, error_code: u64) void {
@@ -360,6 +400,7 @@ fn stateFor(ctx: *SinkCtx, conn: *NativeConnection) ?*ConnState {
 fn discardStream(ctx: *SinkCtx, state: *ConnState, stream_id: i64) void {
     if (state.streams.fetchRemove(stream_id)) |entry| {
         var list = entry.value;
+        state.buffered_bytes -|= list.items.len;
         list.deinit(ctx.allocator);
     }
 }
@@ -463,4 +504,23 @@ fn sendDatagram(fd: i32, slot: *const TransmitDatagram) !void {
     }
     const rc = linux.sendto(fd, slot.data.ptr, slot.len, 0, @ptrCast(&storage), length);
     if (linux.errno(rc) != .SUCCESS) return error.SendFailed;
+}
+
+test "quic_server: DoQ stream and queue memory budgets are enforced" {
+    const testing = std.testing;
+    var state = ConnState{};
+    var list: std.ArrayListUnmanaged(u8) = .{ .items = &.{}, .capacity = 0 };
+    defer list.deinit(testing.allocator);
+
+    try testing.expect(streamBudgetAllows(&state, &list, max_dns));
+    state.buffered_bytes = max_conn_buffered - 10;
+    try testing.expect(streamBudgetAllows(&state, &list, 10));
+    try testing.expect(!streamBudgetAllows(&state, &list, 11));
+    state.buffered_bytes = 0;
+    try testing.expect(!streamBudgetAllows(&state, &list, max_dns + 1));
+
+    try testing.expect(queueAllows(0, 0, 100, max_pending_jobs, max_queued_job_bytes));
+    try testing.expect(!queueAllows(max_pending_jobs, 0, 1, max_pending_jobs, max_queued_job_bytes));
+    try testing.expect(!queueAllows(0, max_queued_job_bytes - 10, 11, max_pending_jobs, max_queued_job_bytes));
+    try testing.expect(queueAllows(0, max_queued_job_bytes - 10, 10, max_pending_jobs, max_queued_job_bytes));
 }
