@@ -3,6 +3,18 @@ const std = @import("std");
 const zlcore = @import("zlcore");
 const cli = @import("cli.zig");
 
+fn createOutputDir(io: std.Io, directory: []const u8) !void {
+    _ = try std.Io.Dir.cwd().createDirPathStatus(io, directory, .fromMode(0o700));
+}
+
+fn writePrivateKeyFile(io: std.Io, path: []const u8, data: []const u8) !void {
+    var file = try std.Io.Dir.cwd().createFile(io, path, .{ .permissions = .fromMode(0o600) });
+    defer file.close(io);
+    // 已存在的旧文件不会被 createFile 的 mode 收紧，显式 fchmod 保证私钥权限
+    try file.setPermissions(io, .fromMode(0o600));
+    try file.writeStreamingAll(io, data);
+}
+
 fn putTwoDigits(buf: *[13]u8, pos: usize, value: u8) void {
     buf[pos] = '0' + value / 10;
     buf[pos + 1] = '0' + value % 10;
@@ -28,7 +40,7 @@ pub fn genPqcCert(io: std.Io, allocator: std.mem.Allocator, directory: []const u
     for (common_name) |ch| {
         if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '-') return error.InvalidArguments;
     }
-    try std.Io.Dir.cwd().createDirPath(io, directory);
+    try createOutputDir(io, directory);
     var ts: std.os.linux.timespec = undefined;
     _ = std.os.linux.clock_gettime(.REALTIME, &ts);
     const now: u64 = @intCast(@max(ts.sec, 0));
@@ -48,7 +60,7 @@ pub fn genPqcCert(io: std.Io, allocator: std.mem.Allocator, directory: []const u
     const key_path = try std.fmt.allocPrint(allocator, "{s}/key.pem", .{directory});
     defer allocator.free(key_path);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = cert_path, .data = cert_pem });
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = key_path, .data = key_pem });
+    try writePrivateKeyFile(io, key_path, key_pem);
     try std.Io.File.stdout().writeStreamingAll(io, "PQC_CERT_GENERATED\n");
     return .success;
 }
@@ -70,7 +82,7 @@ pub fn genPqcChain(io: std.Io, allocator: std.mem.Allocator, directory: []const 
     for (common_name) |ch| {
         if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '-') return error.InvalidArguments;
     }
-    try std.Io.Dir.cwd().createDirPath(io, directory);
+    try createOutputDir(io, directory);
     const ca_common_name = try std.fmt.allocPrint(allocator, "{s}-ca", .{common_name});
     defer allocator.free(ca_common_name);
 
@@ -119,8 +131,8 @@ pub fn genPqcChain(io: std.Io, allocator: std.mem.Allocator, directory: []const 
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = leaf_path, .data = leaf_pem });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = ca_path, .data = ca_pem });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = chain_path, .data = chain_pem });
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = key_path, .data = key_pem });
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = ca_key_path, .data = ca_key_pem });
+    try writePrivateKeyFile(io, key_path, key_pem);
+    try writePrivateKeyFile(io, ca_key_path, ca_key_pem);
 
     var ocsp_produced: [15]u8 = undefined;
     var ocsp_this: [15]u8 = undefined;
@@ -163,7 +175,7 @@ pub fn genPqcHierarchy(io: std.Io, allocator: std.mem.Allocator, directory: []co
     for (common_name) |ch| {
         if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '-') return error.InvalidArguments;
     }
-    try std.Io.Dir.cwd().createDirPath(io, directory);
+    try createOutputDir(io, directory);
     const root_common_name = try std.fmt.allocPrint(allocator, "{s}-root", .{common_name});
     defer allocator.free(root_common_name);
     const intermediate_common_name = try std.fmt.allocPrint(allocator, "{s}-intermediate", .{common_name});
@@ -234,9 +246,9 @@ pub fn genPqcHierarchy(io: std.Io, allocator: std.mem.Allocator, directory: []co
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = ca_path, .data = root_pem });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = chain_path, .data = chain_pem });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = fullchain_path, .data = fullchain_pem });
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = key_path, .data = key_pem });
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = root_key_path, .data = root_key_pem });
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = intermediate_key_path, .data = intermediate_key_pem });
+    try writePrivateKeyFile(io, key_path, key_pem);
+    try writePrivateKeyFile(io, root_key_path, root_key_pem);
+    try writePrivateKeyFile(io, intermediate_key_path, intermediate_key_pem);
 
     var ocsp_produced: [15]u8 = undefined;
     var ocsp_this: [15]u8 = undefined;
