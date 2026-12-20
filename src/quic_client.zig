@@ -3,7 +3,7 @@ const std = @import("std");
 const zlcore = @import("zlcore");
 const config = @import("config.zig");
 const cancel = @import("cancel.zig");
-const net = @import("netutil.zig");
+const net = @import("net_util.zig");
 const tls = zlcore.quic.client_tls;
 const linux = std.os.linux;
 

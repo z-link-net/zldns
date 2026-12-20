@@ -4,8 +4,9 @@ const zlcore = @import("zlcore");
 const config = @import("config.zig");
 const cancel = @import("cancel.zig");
 const forward = @import("forward.zig");
-const net = @import("netutil.zig");
+const net = @import("net_util.zig");
 const spin = @import("spin.zig");
+const quic_udp = @import("quic_udp.zig");
 const linux = std.os.linux;
 
 const zlquic = zlcore.quic.zlquic;
@@ -92,7 +93,7 @@ pub fn prepare(allocator: std.mem.Allocator, cfg: config.Config.Server, address_
         .ip4 => linux.AF.INET,
         .ip6 => linux.AF.INET6,
     };
-    const fd = try bindUdp(address, cfg.quic_port.?);
+    const fd = try quic_udp.bindUdp(address, cfg.quic_port.?);
     errdefer _ = linux.close(fd);
     const provider = TlsProvider.createFromCredentials(allocator, creds) catch
         return error.CertificateLoadFailed;
@@ -203,7 +204,7 @@ fn runInner(instance: *Instance) !void {
             if (linux.errno(received) == .SUCCESS) {
                 const n: usize = @intCast(received);
                 if (n > 0) {
-                    const remote = remoteFromSockaddr(instance.family, &storage);
+                    const remote = quic_udp.remoteFromSockaddr(instance.family, &storage);
                     var datagrams = [_]UdpDatagram{.{
                         .data = recv_buf[0..n],
                         .remote_addr = remote,
@@ -416,94 +417,12 @@ fn drainTransmit(instance: *Instance, engine: zlcore.quic.facade.QuicEngineV2, s
         if (produced == 0) return;
         var sent: u32 = 0;
         for (0..produced) |i| {
-            sendDatagram(instance.fd, &slots[i]) catch break;
+            quic_udp.sendDatagram(instance.fd, &slots[i]) catch break;
             sent += 1;
         }
         engine.onTxCommitted(sent);
         if (sent < produced) return;
     }
-}
-
-fn remoteFromSockaddr(family: u32, storage: *const linux.sockaddr.storage) RemoteAddr {
-    if (family == linux.AF.INET) {
-        const in: *const linux.sockaddr.in = @ptrCast(@alignCast(storage));
-        return .{
-            .ip = std.mem.bigToNative(u32, in.addr),
-            .port = std.mem.bigToNative(u16, in.port),
-            .family = .ipv4,
-        };
-    }
-    const in6: *const linux.sockaddr.in6 = @ptrCast(@alignCast(storage));
-    return .{
-        .port = std.mem.bigToNative(u16, in6.port),
-        .family = .ipv6,
-        .ip6 = in6.addr,
-    };
-}
-
-fn bindUdp(address: std.Io.net.IpAddress, port: u16) !i32 {
-    const family: u32 = switch (address) {
-        .ip4 => linux.AF.INET,
-        .ip6 => linux.AF.INET6,
-    };
-    const rc = linux.socket(family, linux.SOCK.DGRAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0);
-    if (linux.errno(rc) != .SUCCESS) return error.SocketFailed;
-    const fd: i32 = @intCast(rc);
-    errdefer _ = linux.close(fd);
-    var one: i32 = 1;
-    _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.REUSEADDR, @ptrCast(&one), @sizeOf(i32));
-
-    var storage: linux.sockaddr.storage = std.mem.zeroes(linux.sockaddr.storage);
-    var length: linux.socklen_t = undefined;
-    switch (address) {
-        .ip4 => |ip| {
-            const in: *linux.sockaddr.in = @ptrCast(@alignCast(&storage));
-            in.* = .{
-                .port = std.mem.nativeToBig(u16, port),
-                .addr = std.mem.nativeToBig(u32, std.mem.readInt(u32, &ip.bytes, .big)),
-            };
-            length = @sizeOf(linux.sockaddr.in);
-        },
-        .ip6 => |ip| {
-            const in6: *linux.sockaddr.in6 = @ptrCast(@alignCast(&storage));
-            in6.* = .{
-                .port = std.mem.nativeToBig(u16, port),
-                .flowinfo = ip.flow,
-                .addr = ip.bytes,
-                .scope_id = 0,
-            };
-            length = @sizeOf(linux.sockaddr.in6);
-        },
-    }
-    if (linux.errno(linux.bind(fd, @ptrCast(&storage), length)) != .SUCCESS) return error.BindFailed;
-    return fd;
-}
-
-fn sendDatagram(fd: i32, slot: *const TransmitDatagram) !void {
-    var storage: linux.sockaddr.storage = std.mem.zeroes(linux.sockaddr.storage);
-    var length: linux.socklen_t = undefined;
-    switch (slot.dst_addr.family) {
-        .ipv4 => {
-            const in: *linux.sockaddr.in = @ptrCast(@alignCast(&storage));
-            in.* = .{
-                .port = std.mem.nativeToBig(u16, slot.dst_addr.port),
-                .addr = std.mem.nativeToBig(u32, slot.dst_addr.ip),
-            };
-            length = @sizeOf(linux.sockaddr.in);
-        },
-        .ipv6 => {
-            const in6: *linux.sockaddr.in6 = @ptrCast(@alignCast(&storage));
-            in6.* = .{
-                .port = std.mem.nativeToBig(u16, slot.dst_addr.port),
-                .flowinfo = 0,
-                .addr = slot.dst_addr.ip6,
-                .scope_id = 0,
-            };
-            length = @sizeOf(linux.sockaddr.in6);
-        },
-    }
-    const rc = linux.sendto(fd, slot.data.ptr, slot.len, 0, @ptrCast(&storage), length);
-    if (linux.errno(rc) != .SUCCESS) return error.SendFailed;
 }
 
 test "quic_server: DoQ stream and queue memory budgets are enforced" {

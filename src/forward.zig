@@ -1,7 +1,7 @@
 //! 向 UDP 上游转发 DNS 查询并构造应答。
 const std = @import("std");
 const linux = std.os.linux;
-const net = @import("netutil.zig");
+const net = @import("net_util.zig");
 
 const max_dns = 65535;
 

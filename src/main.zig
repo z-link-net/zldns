@@ -2,7 +2,7 @@
 const std = @import("std");
 const config = @import("config.zig");
 const cli = @import("cli.zig");
-const certgen = @import("certgen.zig");
+const cert_gen = @import("cert_gen.zig");
 const query_cmd = @import("query_cmd.zig");
 const server_cmd = @import("server_cmd.zig");
 const signals = @import("signals.zig");
@@ -31,17 +31,17 @@ fn run(init: std.process.Init) !cli.Exit {
     if (args.len >= 3 and args.len <= 5 and std.mem.eql(u8, args[1], "gen-pqc-cert")) {
         const common_name = if (args.len >= 4) args[3] else "localhost";
         const days = if (args.len >= 5) std.fmt.parseUnsigned(u16, args[4], 10) catch return error.InvalidArguments else 365;
-        return certgen.genPqcCert(io, allocator, args[2], common_name, days);
+        return cert_gen.genPqcCert(io, allocator, args[2], common_name, days);
     }
     if (args.len >= 3 and args.len <= 5 and std.mem.eql(u8, args[1], "gen-pqc-chain")) {
         const common_name = if (args.len >= 4) args[3] else "localhost";
         const days = if (args.len >= 5) std.fmt.parseUnsigned(u16, args[4], 10) catch return error.InvalidArguments else 365;
-        return certgen.genPqcChain(io, allocator, args[2], common_name, days);
+        return cert_gen.genPqcChain(io, allocator, args[2], common_name, days);
     }
     if (args.len >= 3 and args.len <= 5 and std.mem.eql(u8, args[1], "gen-pqc-hierarchy")) {
         const common_name = if (args.len >= 4) args[3] else "localhost";
         const days = if (args.len >= 5) std.fmt.parseUnsigned(u16, args[4], 10) catch return error.InvalidArguments else 365;
-        return certgen.genPqcHierarchy(io, allocator, args[2], common_name, days);
+        return cert_gen.genPqcHierarchy(io, allocator, args[2], common_name, days);
     }
     if (args.len > 1 and std.mem.eql(u8, args[1], "serve")) {
         return server_cmd.runServer(args[2..], io, allocator, &stderr.interface);
