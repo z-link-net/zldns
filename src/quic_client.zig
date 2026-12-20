@@ -202,6 +202,12 @@ fn onCryptoData(ctx_ptr: ?*anyopaque, conn: *NativeConnection, level: CryptoLeve
                 ctx.tls.app_tx.hp,
             );
         },
+        .application => {
+            // 后握手 CRYPTO（NewSessionTicket 等）：解析失败不影响当前查询。
+            ctx.tls.processPostHandshakeCrypto(data) catch |err| {
+                std.log.debug("post-handshake crypto ignored: {s}", .{@errorName(err)});
+            };
+        },
     }
 }
 
