@@ -3,7 +3,7 @@ const std = @import("std");
 const zlcore = @import("zlcore");
 const config = @import("config.zig");
 const cancel = @import("cancel.zig");
-const net = @import("netutil.zig");
+const net = @import("net_util.zig");
 const tls = zlcore.quic.client_tls;
 const linux = std.os.linux;
 
@@ -201,6 +201,12 @@ fn onCryptoData(ctx_ptr: ?*anyopaque, conn: *NativeConnection, level: CryptoLeve
                 ctx.tls.app_tx.iv,
                 ctx.tls.app_tx.hp,
             );
+        },
+        .application => {
+            // 后握手 CRYPTO（NewSessionTicket 等）：解析失败不影响当前查询。
+            ctx.tls.processPostHandshakeCrypto(data) catch |err| {
+                std.log.debug("post-handshake crypto ignored: {s}", .{@errorName(err)});
+            };
         },
     }
 }

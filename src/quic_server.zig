@@ -4,8 +4,9 @@ const zlcore = @import("zlcore");
 const config = @import("config.zig");
 const cancel = @import("cancel.zig");
 const forward = @import("forward.zig");
-const net = @import("netutil.zig");
+const net = @import("net_util.zig");
 const spin = @import("spin.zig");
+const quic_udp = @import("quic_udp.zig");
 const linux = std.os.linux;
 
 const zlquic = zlcore.quic.zlquic;
@@ -23,6 +24,22 @@ const slot_size = 2048;
 const max_dns = 65535;
 const worker_count = 4;
 const doq_protocol_error: u64 = 2;
+const max_conn_buffered = 4 * max_dns;
+const max_pending_jobs = 1024;
+const max_queued_job_bytes = 8 * 1024 * 1024;
+const max_pending_completions = 1024;
+const max_queued_completion_bytes = 8 * 1024 * 1024;
+
+fn streamBudgetAllows(state: *const ConnState, list: *const std.ArrayListUnmanaged(u8), len: usize) bool {
+    if (len > max_dns or list.items.len > max_dns - len) return false;
+    if (state.buffered_bytes > max_conn_buffered -| len) return false;
+    return len <= max_conn_buffered - state.buffered_bytes;
+}
+
+fn queueAllows(count: usize, used_bytes: usize, len: usize, max_count: usize, max_bytes: usize) bool {
+    if (count >= max_count or used_bytes > max_bytes) return false;
+    return len <= max_bytes - used_bytes;
+}
 
 pub const Instance = struct {
     fd: i32,
@@ -37,6 +54,7 @@ pub const Instance = struct {
 const ConnState = struct {
     alive: std.atomic.Value(bool) = .init(true),
     streams: std.AutoHashMapUnmanaged(i64, std.ArrayListUnmanaged(u8)) = .{},
+    buffered_bytes: usize = 0,
 };
 
 const Job = struct {
@@ -60,7 +78,9 @@ const SinkCtx = struct {
     lock: std.atomic.Mutex = .unlocked,
     stop: bool = false,
     jobs: std.ArrayListUnmanaged(Job) = .{ .items = &.{}, .capacity = 0 },
+    queued_job_bytes: usize = 0,
     completions: std.ArrayListUnmanaged(Completion) = .{ .items = &.{}, .capacity = 0 },
+    queued_completion_bytes: usize = 0,
     states: std.AutoHashMapUnmanaged(*NativeConnection, *ConnState) = .{},
     state_list: std.ArrayListUnmanaged(*ConnState) = .{ .items = &.{}, .capacity = 0 },
     workers: [worker_count]std.Thread = undefined,
@@ -73,7 +93,7 @@ pub fn prepare(allocator: std.mem.Allocator, cfg: config.Config.Server, address_
         .ip4 => linux.AF.INET,
         .ip6 => linux.AF.INET6,
     };
-    const fd = try bindUdp(address, cfg.quic_port.?);
+    const fd = try quic_udp.bindUdp(address, cfg.quic_port.?);
     errdefer _ = linux.close(fd);
     const provider = TlsProvider.createFromCredentials(allocator, creds) catch
         return error.CertificateLoadFailed;
@@ -184,7 +204,7 @@ fn runInner(instance: *Instance) !void {
             if (linux.errno(received) == .SUCCESS) {
                 const n: usize = @intCast(received);
                 if (n > 0) {
-                    const remote = remoteFromSockaddr(instance.family, &storage);
+                    const remote = quic_udp.remoteFromSockaddr(instance.family, &storage);
                     var datagrams = [_]UdpDatagram{.{
                         .data = recv_buf[0..n],
                         .remote_addr = remote,
@@ -210,6 +230,7 @@ fn workerMain(ctx: *SinkCtx) void {
             return;
         }
         const job: ?Job = if (ctx.jobs.items.len > 0) ctx.jobs.swapRemove(0) else null;
+        if (job) |popped| ctx.queued_job_bytes -|= popped.request.len;
         ctx.lock.unlock();
         if (job == null) {
             sleepShort();
@@ -225,12 +246,22 @@ fn workerMain(ctx: *SinkCtx) void {
                 ctx.allocator.free(body);
                 return;
             }
+            if (!queueAllows(ctx.completions.items.len, ctx.queued_completion_bytes, body.len, max_pending_completions, max_queued_completion_bytes)) {
+                ctx.lock.unlock();
+                ctx.allocator.free(body);
+                continue;
+            }
             ctx.completions.append(ctx.allocator, .{
                 .conn = current.conn,
                 .state = current.state,
                 .stream_id = current.stream_id,
                 .response = body,
-            }) catch ctx.allocator.free(body);
+            }) catch {
+                ctx.lock.unlock();
+                ctx.allocator.free(body);
+                continue;
+            };
+            ctx.queued_completion_bytes += body.len;
             ctx.lock.unlock();
         }
     }
@@ -255,6 +286,7 @@ fn drainCompletions(ctx: *SinkCtx, engine: zlcore.quic.facade.QuicEngineV2) void
     spin.lock(&ctx.lock);
     var completed = ctx.completions;
     ctx.completions = .{ .items = &.{}, .capacity = 0 };
+    ctx.queued_completion_bytes = 0;
     ctx.lock.unlock();
     for (completed.items) |done| {
         defer ctx.allocator.free(done.response);
@@ -282,12 +314,13 @@ fn onBidiData(ctx_ptr: ?*anyopaque, conn: *NativeConnection, stream_id: i64, dat
     const entry = try state.streams.getOrPut(ctx.allocator, stream_id);
     if (!entry.found_existing) entry.value_ptr.* = .{ .items = &.{}, .capacity = 0 };
     const list = entry.value_ptr;
-    if (list.items.len + data.len > max_dns) {
+    if (!streamBudgetAllows(state, list, data.len)) {
         discardStream(ctx, state, stream_id);
         conn.close(doq_protocol_error, "doq frame too large");
         return;
     }
     try list.appendSlice(ctx.allocator, data);
+    state.buffered_bytes += data.len;
     if (!fin) return;
 
     if (list.items.len < 2) {
@@ -306,6 +339,12 @@ fn onBidiData(ctx_ptr: ?*anyopaque, conn: *NativeConnection, stream_id: i64, dat
         conn.close(doq_protocol_error, "doq id must be zero");
         return;
     }
+    const request_len = list.items.len - 2;
+    if (!queueAllows(ctx.jobs.items.len, ctx.queued_job_bytes, request_len, max_pending_jobs, max_queued_job_bytes)) {
+        discardStream(ctx, state, stream_id);
+        conn.close(doq_protocol_error, "doq queue full");
+        return;
+    }
     const request = ctx.allocator.dupe(u8, list.items[2..]) catch {
         discardStream(ctx, state, stream_id);
         conn.close(doq_protocol_error, "doq allocation failed");
@@ -320,7 +359,9 @@ fn onBidiData(ctx_ptr: ?*anyopaque, conn: *NativeConnection, stream_id: i64, dat
     }) catch {
         ctx.allocator.free(request);
         conn.close(doq_protocol_error, "doq queue full");
+        return;
     };
+    ctx.queued_job_bytes += request_len;
 }
 
 fn onReset(ctx_ptr: ?*anyopaque, conn: *NativeConnection, stream_id: i64, error_code: u64) void {
@@ -360,6 +401,7 @@ fn stateFor(ctx: *SinkCtx, conn: *NativeConnection) ?*ConnState {
 fn discardStream(ctx: *SinkCtx, state: *ConnState, stream_id: i64) void {
     if (state.streams.fetchRemove(stream_id)) |entry| {
         var list = entry.value;
+        state.buffered_bytes -|= list.items.len;
         list.deinit(ctx.allocator);
     }
 }
@@ -375,7 +417,7 @@ fn drainTransmit(instance: *Instance, engine: zlcore.quic.facade.QuicEngineV2, s
         if (produced == 0) return;
         var sent: u32 = 0;
         for (0..produced) |i| {
-            sendDatagram(instance.fd, &slots[i]) catch break;
+            quic_udp.sendDatagram(instance.fd, &slots[i]) catch break;
             sent += 1;
         }
         engine.onTxCommitted(sent);
@@ -383,84 +425,21 @@ fn drainTransmit(instance: *Instance, engine: zlcore.quic.facade.QuicEngineV2, s
     }
 }
 
-fn remoteFromSockaddr(family: u32, storage: *const linux.sockaddr.storage) RemoteAddr {
-    if (family == linux.AF.INET) {
-        const in: *const linux.sockaddr.in = @ptrCast(@alignCast(storage));
-        return .{
-            .ip = std.mem.bigToNative(u32, in.addr),
-            .port = std.mem.bigToNative(u16, in.port),
-            .family = .ipv4,
-        };
-    }
-    const in6: *const linux.sockaddr.in6 = @ptrCast(@alignCast(storage));
-    return .{
-        .port = std.mem.bigToNative(u16, in6.port),
-        .family = .ipv6,
-        .ip6 = in6.addr,
-    };
-}
+test "quic_server: DoQ stream and queue memory budgets are enforced" {
+    const testing = std.testing;
+    var state = ConnState{};
+    var list: std.ArrayListUnmanaged(u8) = .{ .items = &.{}, .capacity = 0 };
+    defer list.deinit(testing.allocator);
 
-fn bindUdp(address: std.Io.net.IpAddress, port: u16) !i32 {
-    const family: u32 = switch (address) {
-        .ip4 => linux.AF.INET,
-        .ip6 => linux.AF.INET6,
-    };
-    const rc = linux.socket(family, linux.SOCK.DGRAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0);
-    if (linux.errno(rc) != .SUCCESS) return error.SocketFailed;
-    const fd: i32 = @intCast(rc);
-    errdefer _ = linux.close(fd);
-    var one: i32 = 1;
-    _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.REUSEADDR, @ptrCast(&one), @sizeOf(i32));
+    try testing.expect(streamBudgetAllows(&state, &list, max_dns));
+    state.buffered_bytes = max_conn_buffered - 10;
+    try testing.expect(streamBudgetAllows(&state, &list, 10));
+    try testing.expect(!streamBudgetAllows(&state, &list, 11));
+    state.buffered_bytes = 0;
+    try testing.expect(!streamBudgetAllows(&state, &list, max_dns + 1));
 
-    var storage: linux.sockaddr.storage = std.mem.zeroes(linux.sockaddr.storage);
-    var length: linux.socklen_t = undefined;
-    switch (address) {
-        .ip4 => |ip| {
-            const in: *linux.sockaddr.in = @ptrCast(@alignCast(&storage));
-            in.* = .{
-                .port = std.mem.nativeToBig(u16, port),
-                .addr = std.mem.nativeToBig(u32, std.mem.readInt(u32, &ip.bytes, .big)),
-            };
-            length = @sizeOf(linux.sockaddr.in);
-        },
-        .ip6 => |ip| {
-            const in6: *linux.sockaddr.in6 = @ptrCast(@alignCast(&storage));
-            in6.* = .{
-                .port = std.mem.nativeToBig(u16, port),
-                .flowinfo = ip.flow,
-                .addr = ip.bytes,
-                .scope_id = 0,
-            };
-            length = @sizeOf(linux.sockaddr.in6);
-        },
-    }
-    if (linux.errno(linux.bind(fd, @ptrCast(&storage), length)) != .SUCCESS) return error.BindFailed;
-    return fd;
-}
-
-fn sendDatagram(fd: i32, slot: *const TransmitDatagram) !void {
-    var storage: linux.sockaddr.storage = std.mem.zeroes(linux.sockaddr.storage);
-    var length: linux.socklen_t = undefined;
-    switch (slot.dst_addr.family) {
-        .ipv4 => {
-            const in: *linux.sockaddr.in = @ptrCast(@alignCast(&storage));
-            in.* = .{
-                .port = std.mem.nativeToBig(u16, slot.dst_addr.port),
-                .addr = std.mem.nativeToBig(u32, slot.dst_addr.ip),
-            };
-            length = @sizeOf(linux.sockaddr.in);
-        },
-        .ipv6 => {
-            const in6: *linux.sockaddr.in6 = @ptrCast(@alignCast(&storage));
-            in6.* = .{
-                .port = std.mem.nativeToBig(u16, slot.dst_addr.port),
-                .flowinfo = 0,
-                .addr = slot.dst_addr.ip6,
-                .scope_id = 0,
-            };
-            length = @sizeOf(linux.sockaddr.in6);
-        },
-    }
-    const rc = linux.sendto(fd, slot.data.ptr, slot.len, 0, @ptrCast(&storage), length);
-    if (linux.errno(rc) != .SUCCESS) return error.SendFailed;
+    try testing.expect(queueAllows(0, 0, 100, max_pending_jobs, max_queued_job_bytes));
+    try testing.expect(!queueAllows(max_pending_jobs, 0, 1, max_pending_jobs, max_queued_job_bytes));
+    try testing.expect(!queueAllows(0, max_queued_job_bytes - 10, 11, max_pending_jobs, max_queued_job_bytes));
+    try testing.expect(queueAllows(0, max_queued_job_bytes - 10, 10, max_pending_jobs, max_queued_job_bytes));
 }

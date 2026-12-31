@@ -2,7 +2,7 @@
 const std = @import("std");
 const zlcore = @import("zlcore");
 const cancel = @import("cancel.zig");
-const net = @import("netutil.zig");
+const net = @import("net_util.zig");
 
 const Engine = zlcore.impl.default_tls.SoftwareServerConn;
 const Server = zlcore.traits.tls.TlsServer;

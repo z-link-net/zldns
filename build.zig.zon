@@ -5,7 +5,10 @@
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .zlcore = .{ .path = "../zlcore" },
-        .toml = .{ .path = "../zlstack/vendor/toml" },
+        .toml = .{
+            .url = "https://github.com/sam701/zig-toml/archive/8685923e32e8b8a795eb2715684236975a70faed.tar.gz",
+            .hash = "toml-0.3.0-bV14BRmKAQAWR0FT0KUKFwVJTImaFhWjSe6HfSMtNZOH",
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "LICENSE", "tests", "zldns.example.toml" },
 }
