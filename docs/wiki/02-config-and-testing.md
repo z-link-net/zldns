@@ -76,9 +76,23 @@ zig build e2e                   # 回环加密客户端与服务端 e2e（需 op
 | `ocsp_file` | `null` | 可选 BasicResponse DER staple |
 | `upstream_address` / `upstream_port` | `""` / `53` | 递归上游（必填，端口非 0） |
 | `timeout_ms` | `5000` | `1..60000` |
-| `max_inflight` | `128` | `1..4096` |
+| `max_inflight` | `128` | `1..4096`；DoQ 另有内部流/队列内存预算（见 §2.1） |
 
 至少配置 `https_port`/`tls_port`/`quic_port` 之一，否则校验返回 `error.MissingListeners`。
+
+### 2.1 DoQ 内存预算（源码常量，2026-12-21）
+
+`src/quic_server.zig` 对 DoQ 服务端实施独立于 `max_inflight` 的硬预算，超限 fail-closed：
+
+| 项 | 值 | 行为 |
+|---|---|---|
+| 单连接流缓冲上限 | `max_conn_buffered = 4 * 65535`（约 256 KiB） | `streamBudgetAllows` 限制单连接累计缓冲，超限拒绝/关闭流 |
+| 单 DNS 消息上限 | `max_dns = 65535` | 超过 DNS TCP 长度上限的消息拒绝 |
+| 待处理作业队列 | `max_pending_jobs = 1024`，`max_queued_job_bytes = 8 MiB` | `queueAllows` 满时关闭连接（`doq_protocol_error` / `"doq queue full"`） |
+| 待发送完成队列 | `max_pending_completions = 1024`，`max_queued_completion_bytes = 8 MiB` | 超限不排队，按协议错误处理 |
+| QUIC 流上限 | `max_streams_bidi = 256`、`max_streams_uni = 8` | 默认 QuicConfig 注入 |
+
+回归测试：`quic_server.zig` 内 "DoQ stream and queue memory budgets are enforced"。
 
 ## 3. 命令行覆盖与退出码
 

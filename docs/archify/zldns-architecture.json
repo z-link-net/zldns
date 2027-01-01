@@ -1,0 +1,300 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "zldns 架构",
+    "locale": "zh-CN",
+    "output": "docs/archify/zldns-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/z-link-net/zldns",
+      "provider": "github",
+      "revision": "f85baaf60fd819e247de4468726538d0ad73aafd"
+    },
+    "views": [
+      {
+        "id": "query",
+        "label": "查询路径",
+        "focus": [
+          "user",
+          "cli",
+          "resolver",
+          "enc_client",
+          "zlcore",
+          "upstream"
+        ],
+        "note": "明文与加密上游查询。"
+      },
+      {
+        "id": "serve",
+        "label": "服务端",
+        "focus": [
+          "cli",
+          "server",
+          "tls",
+          "quic",
+          "cache",
+          "upstream"
+        ],
+        "note": "DoH/DoT/DoQ 服务端与转发。"
+      }
+    ]
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "用户 / 客户端",
+      "sublabel": "DNS 查询"
+    },
+    {
+      "id": "cli",
+      "type": "frontend",
+      "label": "入口与命令",
+      "sublabel": "query / serve / cert",
+      "emphasis": true,
+      "sources": [
+        {
+          "path": "docs/wiki/01-architecture.md",
+          "line": 19
+        },
+        {
+          "path": "src/main.zig",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "id": "resolver",
+      "type": "backend",
+      "label": "明文查询",
+      "sublabel": "posix / zlstack / both",
+      "sources": [
+        {
+          "path": "docs/wiki/01-architecture.md",
+          "line": 36
+        }
+      ]
+    },
+    {
+      "id": "enc_client",
+      "type": "backend",
+      "label": "加密上游",
+      "sublabel": "DoH · DoT · DoQ",
+      "sources": [
+        {
+          "path": "docs/wiki/01-architecture.md",
+          "line": 43
+        }
+      ]
+    },
+    {
+      "id": "server",
+      "type": "backend",
+      "label": "加密服务端",
+      "sublabel": "DoH/DoT/DoQ listen",
+      "sources": [
+        {
+          "path": "docs/wiki/01-architecture.md",
+          "line": 51
+        }
+      ]
+    },
+    {
+      "id": "tls",
+      "type": "security",
+      "label": "TLS 1.3",
+      "sublabel": "tls_client · tls_server",
+      "sources": [
+        {
+          "path": "docs/wiki/01-architecture.md",
+          "line": 62
+        }
+      ]
+    },
+    {
+      "id": "quic",
+      "type": "backend",
+      "label": "DoQ / QUIC",
+      "sublabel": "zlquic native",
+      "sources": [
+        {
+          "path": "docs/wiki/01-architecture.md",
+          "line": 43
+        }
+      ]
+    },
+    {
+      "id": "cache",
+      "type": "backend",
+      "label": "正缓存",
+      "sublabel": "跨进程 TTL 缓存",
+      "sources": [
+        {
+          "path": "docs/wiki/01-architecture.md",
+          "line": 58
+        }
+      ]
+    },
+    {
+      "id": "zlcore",
+      "type": "backend",
+      "label": "zlcore",
+      "sublabel": "DNS 状态机 · socket",
+      "sources": [
+        {
+          "path": "docs/wiki/01-architecture.md",
+          "line": 7
+        }
+      ]
+    },
+    {
+      "id": "upstream",
+      "type": "external",
+      "label": "上游 DNS",
+      "sublabel": "明文 / DoH / DoT / DoQ"
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "zldns 进程",
+      "wraps": [
+        "cli",
+        "resolver",
+        "enc_client",
+        "server",
+        "tls",
+        "quic",
+        "cache",
+        "zlcore"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "外部",
+      "wraps": [
+        "user",
+        "upstream"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "user-cli",
+      "from": "user",
+      "to": "cli",
+      "label": "query / serve",
+      "variant": "emphasis"
+    },
+    {
+      "id": "cli-resolver",
+      "from": "cli",
+      "to": "resolver",
+      "label": "明文查询",
+      "variant": "default"
+    },
+    {
+      "id": "cli-enc",
+      "from": "cli",
+      "to": "enc_client",
+      "label": "加密查询",
+      "variant": "default"
+    },
+    {
+      "id": "cli-server",
+      "from": "cli",
+      "to": "server",
+      "label": "serve",
+      "variant": "default"
+    },
+    {
+      "id": "resolver-zlcore",
+      "from": "resolver",
+      "to": "zlcore",
+      "label": "posix / zlstack",
+      "variant": "default"
+    },
+    {
+      "id": "resolver-cache",
+      "from": "resolver",
+      "to": "cache",
+      "label": "命中 / 写入",
+      "variant": "default"
+    },
+    {
+      "id": "enc-tls",
+      "from": "enc_client",
+      "to": "tls",
+      "label": "DoT",
+      "variant": "default"
+    },
+    {
+      "id": "enc-quic",
+      "from": "enc_client",
+      "to": "quic",
+      "label": "DoQ",
+      "variant": "default"
+    },
+    {
+      "id": "enc-upstream",
+      "from": "enc_client",
+      "to": "upstream",
+      "label": "DoH/DoT/DoQ",
+      "variant": "default"
+    },
+    {
+      "id": "server-tls",
+      "from": "server",
+      "to": "tls",
+      "label": "TLS 终止",
+      "variant": "default"
+    },
+    {
+      "id": "server-quic",
+      "from": "server",
+      "to": "quic",
+      "label": "QUIC 终止",
+      "variant": "default"
+    },
+    {
+      "id": "server-upstream",
+      "from": "server",
+      "to": "upstream",
+      "label": "转发",
+      "variant": "default"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "双后端与加密",
+      "items": [
+        "明文后端 posix / zlstack / both 共用 zlcore DNS 状态机",
+        "DoH/DoT/DoQ 加密上游走纯 Zig TLS/QUIC",
+        "不依赖 OpenSSL 或 std.crypto.tls.Client"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "查询与服务",
+      "items": [
+        "query 支持 A/AAAA/both 并行请求",
+        "serve 同进程监听 DoH/DoT/DoQ",
+        "转发随机化上游事务 ID 并校验问题段"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "缓存与边界",
+      "items": [
+        "正缓存按上游/传输/校验/名称/类型区分",
+        "TTL=0、失败与负响应不缓存",
+        "ML-DSA 为实验互通"
+      ]
+    }
+  ]
+}

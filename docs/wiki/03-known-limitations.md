@@ -7,7 +7,7 @@
 
 - 加密传输（DoH/DoT/DoQ）与 `serve` 转发均走本机 Linux 内核 socket；`zlstack` 仅用于 `query` 的用户态上游，且上游由 zlstackd `[dns].servers` 配置，当前仅支持 IPv4 传输与 A/AAAA 记录类型。
 - 用户态同步 UDS 操作受 zlcore 控制面等待限制；`backend=both` 下单路失败仍返回非零退出码（但保留另一路结果）。
-- `serve` 的 DoH 仅支持 HTTP/1.1（GET/POST），不提供 HTTP/2 或 HTTP/3 DoH；DoQ 服务端要求独立双向流、DNS 长度前缀且事务 ID 为 0。
+- `serve` 的 DoH 仅支持 HTTP/1.1（GET/POST），不提供 HTTP/2 或 HTTP/3 DoH；DoQ 服务端要求独立双向流、DNS 长度前缀且事务 ID 为 0；DoQ 作业/完成队列与单连接流缓冲有硬内存预算（默认各 1024 项 / 8 MiB、单连接约 256 KiB，超限关闭连接/流，见 [02](02-config-and-testing.md) §2.1），超限即拒绝而非排队降级。
 - 每次加密上游交换使用独立连接，响应上限 4096 字节；不提供跨查询连接复用或请求管线化。
 
 ## 2. 证书与后量子（ML-DSA）

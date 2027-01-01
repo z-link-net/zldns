@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "44ef1735-250e-4c64-bcb1-c0175768ff4b",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/root/work1/z-link-net/zldns/docs/archify/zldns-architecture.json",
+  "output": "/root/work1/z-link-net/zldns/docs/archify/zldns-architecture.html",
+  "specification": {
+    "sha256": "4eeade4294e8206da79fd438000d0e89aff7cb99a426e3bff8bad0e001048313",
+    "bytes": 6242
+  },
+  "artifact": {
+    "sha256": "66df18f8fd69259c00395d0c19cb0f6431744dac04584caad8266b4534b6f33e",
+    "bytes": 1231651
+  }
+}
